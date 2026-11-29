@@ -11,7 +11,7 @@ Zamiast uczyć mały model wyłącznie na suchych etykietach (np. *„to jest go
 
 > **Uwaga o nazwach plików w repozytorium:**
 > * `student_b0_imagenetv2_1000c.pth` oraz `baseline_b0_imagenetv2_1000c.pth` — wagi z tego eksperymentu (**1000 klas** na ImageNetV2, 30 zdjęć na klasę).
-> * `student_b0.pth` — nazwa pozostawiona wolna dla równoległego eksperymentu zespołu (**100 klas** na pełnym zbiorze zdjęć), żeby uniknąć konfliktów w Gicie.
+> * `student_b0.pth` — nazwa pozostawiona wolna dla równoległego eksperymentu zespołu (**10 klas `Imagenette`** na pełnym zbiorze zdjęć), żeby uniknąć konfliktów w Gicie.
 
 ---
 
@@ -64,7 +64,7 @@ Wszystkie trzy modele zostały zmierzone na **dokładnie tych samych 6 000 zdję
 
 1. **Destylacja wiedzy zadziałała książkowo:** Przy dokładnie tym samym rozmiarze modelu (`20.5 MB` — 12.4× mniej niż `B7`) i tej samej szybkości działania (`3.1×` szybciej na GPU, `27.7×` szybciej na CPU), podpowiedzi Nauczyciela podbiły skuteczność Ucznia o **+8.39 pp Top-1 (+41.4% względnie)** oraz **+9.35 pp Top-5**.
 2. **Dlaczego Uczeń ma ~29% Top-1 wobec ~80% oryginalnego `B7`?** Nie jest to słabość destylacji, tylko **skala zbioru danych**: oryginalny `EfficientNet-B7` był trenowany na pełnym ImageNet-1K (**1,28 mln zdjęć**, czyli ~1300 zdjęć na klasę), natomiast nasz Uczeń startował całkowicie od zera na zaledwie **24 zdjęciach treningowych na klasę** (ponad 50× mniej danych).
-3. **Co to daje w całym projekcie:** Ten eksperyment (1000 klas × 30 zdjęć) idealnie udowadnia **siłę samej destylacji w warunkach małej liczby danych**, stanowiąc bardzo dobre uzupełnienie dla równoległego eksperymentu zespołu (100 klas na pełnym zbiorze zdjęć), gdzie większa liczba przykładów na klasę pozwala uzyskać wyższą bezwzględną celność.
+3. **Co to daje w całym projekcie:** Ten eksperyment (1000 klas × 30 zdjęć) idealnie udowadnia **siłę samej destylacji w warunkach małej liczby danych**, stanowiąc bardzo dobre uzupełnienie dla równoległego eksperymentu zespołu (10 klas `Imagenette` na pełnym zbiorze zdjęć), gdzie większa liczba przykładów na klasę pozwala uzyskać wyższą bezwzględną celność.
 
 ---
 
