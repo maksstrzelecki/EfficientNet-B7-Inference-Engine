@@ -1,5 +1,6 @@
 ﻿.venv
 __pycache__
 *.pth
-!student_b0.pth
+*.onnx
+*.onnx.data
 data/

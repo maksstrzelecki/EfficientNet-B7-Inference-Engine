@@ -11,7 +11,9 @@ Zamiast uczyć mały model wyłącznie na suchych etykietach (np. *„to jest go
 
 > **Uwaga o nazwach plików w repozytorium:**
 > * `student_b0_imagenetv2_1000c.pth` oraz `baseline_b0_imagenetv2_1000c.pth` — wagi z tego eksperymentu (**1000 klas** na ImageNetV2, 30 zdjęć na klasę).
-> * `student_b0.pth` — nazwa pozostawiona wolna dla równoległego eksperymentu zespołu (**10 klas `Imagenette`** na pełnym zbiorze zdjęć), żeby uniknąć konfliktów w Gicie.
+> * `distillation/student_b0.pth` — wagi z równoległego eksperymentu (**10 klas `Imagenette`** na pełnym zbiorze zdjęć).
+>
+> Ścieżki i link do pobrania wag są w [README](../README.md#distillation-checkpoints).
 
 ---
 

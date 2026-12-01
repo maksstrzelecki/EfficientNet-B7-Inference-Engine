@@ -85,6 +85,23 @@ This local copy is an export; the current implementation loads pretrained weight
 through TorchVision rather than reading this file. A failed export is logged and
 does not prevent the model from loading.
 
+### Distillation checkpoints
+
+The comparison reports use three trained EfficientNet-B0 checkpoints. Download
+the files from [GitHub Releases](https://github.com/maksstrzelecki/EfficientNet-B7-Inference-Engine/releases)
+and save them at the following paths relative to the repository root.
+
+| Download | Local path | Experiment |
+| --- | --- | --- |
+| `baseline_b0_imagenetv2_1000c.pth` | `baseline_b0_imagenetv2_1000c.pth` | ImageNetV2, 1,000 classes, trained without distillation |
+| `student_b0_imagenetv2_1000c.pth` | `student_b0_imagenetv2_1000c.pth` | ImageNetV2, 1,000 classes, distilled from B7 |
+| `student_b0.pth` | `distillation/student_b0.pth` | Imagenette, trained by distillation on 10 classes |
+
+The FastAPI server uses the TorchVision B7 weights described above. See the
+[ImageNetV2 report](distillation/RESULTS_IMAGENETV2.md) and the
+[Imagenette comparison](distillation/RESULTS_10_VS_1000_CLASSES.md) for the
+experiment setup and results.
+
 ## API
 
 ### Health check
