@@ -1,6 +1,6 @@
 # Porównanie Knowledge Distillation: Uczeń 10-klasowy (`Imagenette`) vs 1000-klasowy (`ImageNetV2`)
 
-## Cel eksperymentu (po ludzku)
+## Cel eksperymentu 
 Sprawdziliśmy dwie kluczowe rzeczy:
 1. **Ile daje destylacja wiedzy (KD) na 10 klasach `Imagenette`:** porównanie niewytrenowanego `EfficientNet-B0` (losowe wagi) z Uczniem po destylacji (`distillation/student_b0.pth`) oraz oryginalnym Nauczycielem `EfficientNet-B7`.
 2. **Co się dzieje z Uczniem 10-klasowym, gdy pokażemy mu pozostałe 990 klas**, których nigdy nie widział podczas treningu — czy potrafi je rozpoznać dzięki „miękkim” podpowiedziom Nauczyciela (*dark knowledge*), czy zawsze typuje wyłącznie jedną ze swoich 10 klas?
