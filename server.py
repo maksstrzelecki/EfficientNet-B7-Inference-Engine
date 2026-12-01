@@ -1,13 +1,28 @@
-from contextlib import asynccontextmanager
+import asyncio
+import io
 import logging
 import time
-import io
-import asyncio
+from contextlib import asynccontextmanager
 
 import torch
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from PIL import Image, UnidentifiedImageError
-from inference import get_inference_device, load_model, predict_batch
+
+from inference import (
+    LoadedModel,
+    Preprocess,
+    get_inference_device,
+    load_model,
+    predict_batch,
+)
+
+logger = logging.getLogger(__name__)
+logging.getLogger("uvicorn.access").disabled = True
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    datefmt="%H:%M:%S"
+)
 
 MAX_BATCH_SIZE = 8
 BATCH_TIMEOUT = 0.015
@@ -16,8 +31,75 @@ MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
 MAX_FILES_PER_REQUEST = 16
 
 
+class InvalidImageError(Exception):
+    """PIL can't decode an image"""
+
+
+def decode_and_prep(image_data: bytes, preprocess: Preprocess) -> tuple[torch.Tensor, float]:
+    start = time.perf_counter()
+    try:
+        with Image.open(io.BytesIO(image_data)) as image:
+            rgb = image.convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as e:
+        raise InvalidImageError() from e
+    tensor = preprocess(rgb)
+    decode_ms = (time.perf_counter() - start) * 1000
+    return tensor, decode_ms
+
+
+async def read_upload(upload: UploadFile) -> bytes:
+    too_large = HTTPException(
+        status_code=413,
+        detail=f"Image '{upload.filename}' exceeds 10 MiB",
+    )
+    if upload.size is not None and upload.size > MAX_FILE_SIZE_BYTES:
+        raise too_large
+
+    image_data = await upload.read(MAX_FILE_SIZE_BYTES + 1)
+    if len(image_data) > MAX_FILE_SIZE_BYTES:
+        raise too_large
+    return image_data
+
+
+async def read_and_prep(
+    preprocess: Preprocess,
+    upload: UploadFile,
+    loop: asyncio.AbstractEventLoop,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    timings: dict[str, float] = {}
+
+    start = time.perf_counter()
+    image_data = await read_upload(upload)
+    timings["upload_read_time_ms"] = (time.perf_counter() - start) * 1000
+
+    start = time.perf_counter()
+    try:
+        tensor, decode_ms = await loop.run_in_executor(
+            None,
+            decode_and_prep,
+            image_data,
+            preprocess,
+        )
+    except InvalidImageError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid or unsupported image: '{upload.filename}'",
+        )
+    except Exception:
+        logger.exception("Preprocessing failed for %s", upload.filename)
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to preprocess image"
+        )
+    total_ms = (time.perf_counter() - start) * 1000
+    timings["decode_and_prep_time_ms"] = decode_ms
+    timings["executor_wait_time_ms"] = total_ms - decode_ms
+
+    return tensor, timings
+
+
 class BatchRequest:
-    __slots__ = ("image_tensor", "top_k", "timings", "enqueue_time", "future")
+    __slots__ = ("enqueue_time", "future", "image_tensor", "timings", "top_k")
 
     def __init__(self, image_tensor: torch.Tensor, top_k: int, timings: dict):
         self.image_tensor = image_tensor
@@ -25,48 +107,6 @@ class BatchRequest:
         self.timings = timings
         self.enqueue_time = time.perf_counter()
         self.future = asyncio.get_running_loop().create_future()
-
-
-async def read_and_prep(
-    app: FastAPI,
-    upload: UploadFile,
-    loop: asyncio.AbstractEventLoop,
-) -> tuple[torch.Tensor, dict[str, float]]:
-    if upload.size is not None and upload.size > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Image '{upload.filename}' exceeds 10 MiB",
-        )
-
-    timings: dict[str, float] = {}
-
-    start = time.perf_counter()
-    image_data = await upload.read()
-    if len(image_data) > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Image '{upload.filename}' exceeds 10 MiB",
-        )
-    timings["upload_read_time_ms"] = (time.perf_counter() - start) * 1000
-
-    start = time.perf_counter()
-    try:
-        tensor = await loop.run_in_executor(
-            None,
-            decode_and_prep,
-            image_data,
-            app.state.loaded.preprocess,
-        )
-    except ValueError as e:
-        if str(e) == "invalid_image":
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid or unsupported image: '{upload.filename}'",
-            )
-        raise HTTPException(status_code=500, detail="Failed to preprocess image")
-    timings["decode_and_prep_time_ms"] = (time.perf_counter() - start) * 1000
-
-    return tensor, timings
 
 
 async def submit_and_await(
@@ -95,15 +135,6 @@ async def submit_and_await(
         raise
 
 
-def decode_and_prep(image_data: bytes, preprocess) -> torch.Tensor:
-    try:
-        with Image.open(io.BytesIO(image_data)) as image:
-            rgb = image.convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
-        raise ValueError("invalid_image")
-
-    return preprocess(rgb)
-
 async def collect_batch(queue: asyncio.Queue) -> list[BatchRequest]:
     batch: list[BatchRequest] = []
 
@@ -131,7 +162,7 @@ async def collect_batch(queue: asyncio.Queue) -> list[BatchRequest]:
             req = await asyncio.wait_for(queue.get(), timeout=remaining)
             if not req.future.cancelled():
                 batch.append(req)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             break
 
     return batch
@@ -140,6 +171,7 @@ async def collect_batch(queue: asyncio.Queue) -> list[BatchRequest]:
 async def batch_processor(app: FastAPI):
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = app.state.batch_queue
+    loaded: LoadedModel = app.state.loaded
 
     while True:
         batch = []
@@ -156,7 +188,7 @@ async def batch_processor(app: FastAPI):
                 None,
                 predict_batch,
                 items_to_predict,
-                app.state.loaded,
+                loaded,
             )
 
             for req, (predictions, batch_timings) in zip(batch, batch_results):
@@ -191,19 +223,9 @@ async def lifespan(app: FastAPI):
     await asyncio.gather(worker_task, return_exceptions=True)
     del app.state.loaded
 
+
 app = FastAPI(title="EfficientNet-B7 Image Classification", lifespan=lifespan)
 
-logger = logging.getLogger(__name__)
-logging.getLogger("uvicorn.access").disabled = True
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
-    datefmt="%H:%M:%S"
-)
-
-@app.get("/health")
-def health():
-    return {"status": "ok", "model": "efficientnet_b7"}
 
 @app.middleware("http")
 async def measure_request_latency(request, call_next):
@@ -221,13 +243,19 @@ async def measure_request_latency(request, call_next):
     return response
 
 
+@app.get("/health")
+def health():
+    return {"status": "ok", "model": "efficientnet_b7"}
+
+
 @app.post("/predict")
 async def classify(file: UploadFile = File(), top_k: int = Query(5, ge=1, le=1000)):
     if app.state.batch_queue.full():
         raise HTTPException(status_code=503, detail="Server busy, queue is full")
 
     loop = asyncio.get_running_loop()
-    tensor, timings = await read_and_prep(app, file, loop)
+    loaded: LoadedModel = app.state.loaded
+    tensor, timings = await read_and_prep(loaded.preprocess, file, loop)
     predictions_list = await submit_and_await(
         app.state.batch_queue, [(tensor, timings)], top_k
     )
@@ -255,9 +283,10 @@ async def classify_batch(
     if app.state.batch_queue.maxsize - app.state.batch_queue.qsize() < len(files):
         raise HTTPException(status_code=503, detail="Server busy, not enough queue capacity")
 
+    loaded: LoadedModel = app.state.loaded
     loop = asyncio.get_running_loop()
     prepared = await asyncio.gather(
-        *(read_and_prep(app, upload, loop) for upload in files)
+        *(read_and_prep(loaded.preprocess, upload, loop) for upload in files)
     )
 
     predictions_list = await submit_and_await(

@@ -1,14 +1,15 @@
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
-import time
 
 import torch
 from PIL import Image
 from torchvision.models import EfficientNet_B7_Weights, efficientnet_b7
 
+
 def get_inference_device() -> torch.device:
-    
+
     if torch.cuda.is_available():
         return torch.device("cuda")
 
@@ -23,10 +24,13 @@ def synchronize(device: torch.device):
     elif device.type == "mps":
         torch.mps.synchronize()
 
+Preprocess = Callable[[Image.Image], torch.Tensor]
+
+
 @dataclass
 class LoadedModel:
     model: torch.nn.Module
-    preprocess: Callable
+    preprocess: Preprocess
     categories: list[str]
     device: torch.device
 
@@ -60,7 +64,7 @@ def predict(
 ) -> tuple[list[dict], float]:
 
     timings = {}
-    
+
     """Return top-k class indices, labels, and softmax probabilities."""
 
     if not 1 <= top_k <= len(loaded.categories):
@@ -117,7 +121,7 @@ def predict(
 
 @torch.inference_mode()
 def predict_batch(
-    batch_items: list[tuple[torch.Tensor, int]], 
+    batch_items: list[tuple[torch.Tensor, int]],
     loaded: LoadedModel
 ) -> list[tuple[list[dict], dict]]:
     batch_size = len(batch_items)
@@ -125,9 +129,9 @@ def predict_batch(
     start = time.perf_counter()
     tensors = [tensor for tensor, _ in batch_items]
     batch_tensor = torch.stack(tensors)
-    
+
     batch_tensor = batch_tensor.to(loaded.device)
-        
+
     synchronize(loaded.device)
     total_stack_time = (time.perf_counter() - start) * 1000
 
@@ -140,7 +144,7 @@ def predict_batch(
     max_top_k = max(top_k for _, top_k in batch_items)
     probabilities = logits.softmax(dim=1)
     batch_scores, batch_indices = probabilities.topk(max_top_k, dim=1)
-    
+
     batch_scores_cpu = batch_scores.cpu().tolist()
     batch_indices_cpu = batch_indices.cpu().tolist()
     total_post_time = (time.perf_counter() - start) * 1000
