@@ -88,7 +88,7 @@ does not prevent the model from loading.
 ### Distillation checkpoints
 
 The comparison reports use three trained EfficientNet-B0 checkpoints. Download
-the files from [GitHub Releases](https://github.com/maksstrzelecki/EfficientNet-B7-Inference-Engine/releases)
+the files from [the distillation weights release](https://github.com/maksstrzelecki/EfficientNet-B7-Inference-Engine/releases/tag/distillation-weights-v1)
 and save them at the following paths relative to the repository root.
 
 | Download | Local path | Experiment |
