@@ -1,6 +1,6 @@
 # Knowledge Distillation — Raport końcowy (ImageNetV2, 1000 klas)
 
-## O co chodzi w tym eksperymencie? (po ludzku)
+## O co chodzi w tym eksperymencie? 
 Duży, oryginalny model **`EfficientNet-B7`** jest bardzo dokładny, ale też ciężki (ponad **254 MB** i **66,3 mln parametrów**) i wymaga dużych zdjęć `600×600`. Chcieliśmy sprawdzić, ile wiedzy da się z niego „przepisać” do ponad **12 razy mniejszego** modelu **`EfficientNet-B0`** (**20,5 MB**, **5,3 mln parametrów**, zdjęcia `224×224`) za pomocą techniki **Knowledge Distillation (destylacja wiedzy)**.
 
 Zamiast uczyć mały model wyłącznie na suchych etykietach (np. *„to jest golden retriever”*), podczas destylacji duży model (Nauczyciel `B7`) podpowiada małemu (Uczniowi `B0`) cały rozkład prawdopodobieństw dla wszystkich 1000 klas naraz (np. *„golden retriever 70%, labrador 15%, spaniel 5%...”*). Dzięki temu mały model uczy się nie tylko *co* jest na zdjęciu, ale też *do czego to jest podobne*.
