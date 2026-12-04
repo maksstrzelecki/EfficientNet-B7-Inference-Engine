@@ -5,6 +5,7 @@ import random
 
 import torch
 from torch.utils.data import Dataset
+import torch.nn as nn
 from torchvision import transforms
 from torchvision.models import EfficientNet_B7_Weights
 
@@ -108,3 +109,16 @@ def split_train_val_samples(
         f"train: {len(train_samples)} | val: {len(val_samples)}"
     )
     return train_samples, val_samples
+
+
+def default_loss_fn(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    inputs: torch.Tensor | None = None,
+    label_smoothing: float = 0.1,
+) -> torch.Tensor:
+    return nn.functional.cross_entropy(
+        logits, 
+        targets, 
+        label_smoothing=label_smoothing
+    )
