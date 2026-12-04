@@ -122,3 +122,11 @@ def default_loss_fn(
         targets, 
         label_smoothing=label_smoothing
     )
+
+
+def set_train_mode(model: nn.Module, freeze_bn: bool = False) -> None:
+    model.train()
+    if freeze_bn:
+        for module in model.modules():
+            if isinstance(module, nn.BatchNorm2d):
+                module.eval()
