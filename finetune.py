@@ -2,9 +2,10 @@ from PIL import Image
 from collections import defaultdict
 from pathlib import Path
 import random
+from typing import Callable
 
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
 import torch.nn as nn
 from torchvision import transforms
 from torchvision.models import EfficientNet_B7_Weights
@@ -130,3 +131,40 @@ def set_train_mode(model: nn.Module, freeze_bn: bool = False) -> None:
         for module in model.modules():
             if isinstance(module, nn.BatchNorm2d):
                 module.eval()
+
+
+@torch.inference_mode()
+def evaluate(
+    model: nn.Module,
+    val_loader: DataLoader,
+    loss_fn: Callable = default_loss_fn,
+    device: torch.device = torch.device("cpu"),
+    use_amp: bool = True,
+) -> tuple[float, float]:
+    model.eval()
+    total_loss = 0.0
+    correct = 0
+    total = 0
+
+    amp_enabled = use_amp and device.type in {"cuda", "mps"}
+    amp_dtype = torch.bfloat16 if device.type == "cuda" else torch.float16
+
+    for inputs, targets in val_loader:
+        inputs = inputs.to(device, non_blocking=True)
+        targets = targets.to(device, non_blocking=True)
+
+        with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
+            logits = model(inputs)
+            loss = loss_fn(logits, targets, inputs=inputs)
+
+        batch_size = targets.size(0)
+        total_loss += loss.item() * batch_size
+        correct += int((logits.argmax(dim=1) == targets).sum().item())
+        total += batch_size
+
+    if total == 0:
+        return 0.0, 0.0
+
+    val_loss = total_loss / total
+    val_top1 = (correct / total) * 100.0
+    return val_loss, val_top1
