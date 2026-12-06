@@ -12,6 +12,7 @@ from torchvision import transforms
 from torchvision.models import EfficientNet_B7_Weights
 
 from imagenetv2 import get_samples
+from inference import get_inference_device
 
 
 class ImageNetV2Dataset(Dataset):
@@ -251,3 +252,150 @@ def train_one_epoch(
                 start_time = time.perf_counter()
 
     return epoch_loss / max(1, epoch_samples)
+
+
+def finetune_model(
+    model: nn.Module,
+    output_path: str | Path | None = "efficientnet_b7_pruned_ft.pth",
+    dataset_dir: str | Path = "data/imagenetv2",
+    train_variant: str = "mixed",
+    test_size: str = "small",
+    test_variant: str = "mixed",
+    test_num_classes: int | None = None,
+    test_samples_per_class: int | None = None,
+    val_ratio: float = 0.1,
+    epochs: int = 8,
+    batch_size: int = 16,
+    grad_accum_steps: int = 1,
+    lr: float = 1e-4,
+    min_lr: float = 1e-6,
+    weight_decay: float = 1e-4,
+    loss_fn: Callable = default_loss_fn,
+    use_amp: bool = True,
+    freeze_bn: bool = False,
+    num_workers: int = 8,
+    log_interval: int = 50,
+    seed: int = 42,
+) -> tuple[nn.Module, dict]:
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+    device = get_inference_device()
+    model = model.to(device)
+    print(f"Fine-tuning on device: {device}")
+
+    train_samples, val_samples = split_train_val_samples(
+        dataset_dir=dataset_dir,
+        train_variant=train_variant,
+        test_size=test_size,
+        test_variant=test_variant,
+        test_num_classes=test_num_classes,
+        test_samples_per_class=test_samples_per_class,
+        val_ratio=val_ratio,
+        seed=seed,
+    )
+
+    train_transform, val_transform = get_transforms()
+    train_dataset = ImageNetV2Dataset(train_samples, transform=train_transform)
+    val_dataset = ImageNetV2Dataset(val_samples, transform=val_transform)
+
+    pin_memory = device.type == "cuda"
+    persistent_workers = num_workers > 0
+
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=persistent_workers,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=persistent_workers,
+    )
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=lr,
+        weight_decay=weight_decay,
+    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=max(1, epochs),
+        eta_min=min_lr,
+    )
+
+    init_loss, init_top1 = evaluate(
+        model, val_loader, loss_fn=loss_fn, device=device, use_amp=use_amp
+    )
+    print(f"Before fine-tuning | val_loss: {init_loss:.4f} | val_top1: {init_top1:.2f}%")
+
+    best_val_top1 = init_top1
+    best_epoch = 0
+    history: list[dict] = []
+
+    out_file = Path(output_path) if output_path is not None else None
+    if out_file is not None:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(model, out_file)
+
+    for epoch in range(1, epochs + 1):
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+
+        epoch_start = time.perf_counter()
+        train_loss = train_one_epoch(
+            model=model,
+            train_loader=train_loader,
+            optimizer=optimizer,
+            loss_fn=loss_fn,
+            device=device,
+            grad_accum_steps=grad_accum_steps,
+            use_amp=use_amp,
+            freeze_bn=freeze_bn,
+            log_interval=log_interval,
+            epoch=epoch,
+            total_epochs=epochs,
+        )
+        val_loss, val_top1 = evaluate(
+            model=model, val_loader=val_loader, loss_fn=loss_fn, device=device, use_amp=use_amp
+        )
+        scheduler.step()
+        elapsed = time.perf_counter() - epoch_start
+
+        history.append({
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "val_loss": val_loss,
+            "val_top1": val_top1,
+            "time_sec": elapsed,
+        })
+
+        print(
+            f"Epoch [{epoch}/{epochs}] finished in {elapsed:.1f}s | "
+            f"train_loss: {train_loss:.4f} | val_loss: {val_loss:.4f} | "
+            f"val_top1: {val_top1:.2f}%"
+        )
+
+        if val_top1 > best_val_top1:
+            best_val_top1 = val_top1
+            best_epoch = epoch
+            if out_file is not None:
+                torch.save(model, out_file)
+                print(f"Saved new best model to: {out_file} (val_top1: {best_val_top1:.2f}%)")
+
+    if out_file is not None and out_file.exists() and best_epoch > 0:
+        model = torch.load(out_file, map_location=device, weights_only=False)
+
+    summary = {
+        "best_val_top1": best_val_top1,
+        "best_epoch": best_epoch,
+        "history": history,
+    }
+    return model, summary
