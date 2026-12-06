@@ -2,6 +2,7 @@ from PIL import Image
 from collections import defaultdict
 from pathlib import Path
 import random
+import time
 from typing import Callable
 
 import torch
@@ -168,3 +169,85 @@ def evaluate(
     val_loss = total_loss / total
     val_top1 = (correct / total) * 100.0
     return val_loss, val_top1
+
+
+def train_one_epoch(
+    model: nn.Module,
+    train_loader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    loss_fn: Callable = default_loss_fn,
+    device: torch.device = torch.device("cpu"),
+    grad_accum_steps: int = 1,
+    max_grad_norm: float = 1.0,
+    use_amp: bool = True,
+    freeze_bn: bool = False,
+    log_interval: int = 50,
+    epoch: int = 1,
+    total_epochs: int = 1,
+) -> float:
+    set_train_mode(model, freeze_bn=freeze_bn)
+    optimizer.zero_grad(set_to_none=True)
+
+    amp_enabled = use_amp and device.type in {"cuda", "mps"}
+    amp_dtype = torch.bfloat16 if device.type == "cuda" else torch.float16
+
+    accum_steps = max(1, grad_accum_steps)
+    num_batches = len(train_loader)
+
+    epoch_loss = 0.0
+    epoch_samples = 0
+    window_loss = 0.0
+    window_samples = 0
+    step_count = 0
+    start_time = time.perf_counter()
+
+    for batch_idx, (inputs, targets) in enumerate(train_loader, start=1):
+        inputs = inputs.to(device, non_blocking=True)
+        targets = targets.to(device, non_blocking=True)
+
+        is_update_step = (batch_idx % accum_steps == 0) or (batch_idx == num_batches)
+        if batch_idx == num_batches and (num_batches % accum_steps != 0):
+            current_accum = num_batches % accum_steps
+        else:
+            current_accum = accum_steps
+
+        with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
+            logits = model(inputs)
+            raw_loss = loss_fn(logits, targets, inputs=inputs)
+            loss = raw_loss / current_accum
+
+        loss.backward()
+
+        batch_size = targets.size(0)
+        loss_val = raw_loss.item() * batch_size
+        epoch_loss += loss_val
+        epoch_samples += batch_size
+        window_loss += loss_val
+        window_samples += batch_size
+
+        if is_update_step:
+            nn.utils.clip_grad_norm_(model.parameters(), max_norm=max_grad_norm)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            step_count += 1
+
+            if log_interval > 0 and step_count % log_interval == 0:
+                elapsed = max(1e-6, time.perf_counter() - start_time)
+                imgs_per_sec = window_samples / elapsed
+                current_lr = optimizer.param_groups[0]["lr"]
+
+                vram_str = ""
+                if device.type == "cuda":
+                    peak_mb = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+                    vram_str = f" | vram: {peak_mb:.0f} MB"
+
+                print(
+                    f"Epoch [{epoch}/{total_epochs}] | step {step_count} | "
+                    f"loss: {window_loss / window_samples:.4f} | "
+                    f"lr: {current_lr:.2e} | {imgs_per_sec:.1f} img/s{vram_str}"
+                )
+                window_loss = 0.0
+                window_samples = 0
+                start_time = time.perf_counter()
+
+    return epoch_loss / max(1, epoch_samples)
