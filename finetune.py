@@ -341,9 +341,14 @@ def finetune_model(
     history: list[dict] = []
 
     out_file = Path(output_path) if output_path is not None else None
+    best_state_dict = None
     if out_file is not None:
         out_file.parent.mkdir(parents=True, exist_ok=True)
         torch.save(model, out_file)
+    else:
+        best_state_dict = {
+            k: v.detach().cpu().clone() for k, v in model.state_dict().items()
+        }
 
     for epoch in range(1, epochs + 1):
         if device.type == "cuda":
@@ -389,9 +394,16 @@ def finetune_model(
             if out_file is not None:
                 torch.save(model, out_file)
                 print(f"Saved new best model to: {out_file} (val_top1: {best_val_top1:.2f}%)")
+            else:
+                best_state_dict = {
+                    k: v.detach().cpu().clone() for k, v in model.state_dict().items()
+                }
+                print(f"Cached new best weights in RAM (val_top1: {best_val_top1:.2f}%)")
 
-    if out_file is not None and out_file.exists() and best_epoch > 0:
+    if out_file is not None and out_file.exists():
         model = torch.load(out_file, map_location=device, weights_only=False)
+    elif best_state_dict is not None:
+        model.load_state_dict(best_state_dict)
 
     summary = {
         "best_val_top1": best_val_top1,
