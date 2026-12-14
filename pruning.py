@@ -183,27 +183,27 @@ def prune_model(
         else:
             model = raw_model
 
-    manifest_data = {
-        "base_model": {
-            "name": "efficientnet_b7",
-            "params": int(base_params),
-            "macs": int(base_macs),
-        },
-        "config": {
-            "step_pruning_ratio": step_pruning_ratio,
-            "num_steps": num_steps,
-            "epochs_per_step": epochs_per_step,
-            "train_variant": train_variant,
-            "test_size": test_size,
-            "test_variant": test_variant,
-            "seed": seed,
-        },
-        "models": models_manifest,
-    }
-    manifest_path.write_text(
-        json.dumps(manifest_data, indent=2),
-        encoding="utf-8",
-    )
+        manifest_data = {
+            "base_model": {
+                "name": "efficientnet_b7",
+                "params": int(base_params),
+                "macs": int(base_macs),
+            },
+            "config": {
+                "step_pruning_ratio": step_pruning_ratio,
+                "num_steps": num_steps,
+                "epochs_per_step": epochs_per_step,
+                "train_variant": train_variant,
+                "test_size": test_size,
+                "test_variant": test_variant,
+                "seed": seed,
+            },
+            "models": models_manifest,
+        }
+        manifest_path.write_text(
+            json.dumps(manifest_data, indent=2),
+            encoding="utf-8",
+        )
 
     print(f"\nPruning finished. Manifest saved to: {manifest_path}")
     return manifest_path
