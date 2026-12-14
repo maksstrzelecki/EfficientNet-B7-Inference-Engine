@@ -1,4 +1,5 @@
 import copy
+import json
 from pathlib import Path
 
 import torch
@@ -81,3 +82,128 @@ def prune_and_finetune_step(
     step_info["finetune_summary"] = ft_summary
 
     return raw_model, finetuned_model, step_info
+
+
+def prune_model(
+    output_dir: str | Path = "pruned_models",
+    step_pruning_ratio: float = 0.15,
+    num_steps: int = 5,
+    epochs_per_step: int = 0,
+    dataset_dir: str | Path = "data/imagenetv2",
+    train_variant: str = "mixed",
+    test_size: str = "small",
+    test_variant: str = "mixed",
+    batch_size: int = 8,
+    grad_accum_steps: int = 2,
+    lr: float = 1e-4,
+    freeze_bn: bool = False,
+    num_workers: int = 8,
+    seed: int = 42,
+) -> Path:
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = out_dir / "manifest.json"
+
+    device = get_inference_device()
+    model = efficientnet_b7(weights=EfficientNet_B7_Weights.DEFAULT).to(device).eval()
+
+    example_inputs = torch.randn(1, 3, 600, 600, device=device)
+    base_macs, base_params = tp.utils.count_ops_and_params(model, example_inputs)
+
+    print(
+        f"Baseline EfficientNet-B7 | Device: {device} | "
+        f"Parameters: {base_params / 1e6:.2f} M | MACs: {base_macs / 1e9:.2f} GMACs"
+    )
+
+    models_manifest: list[dict] = []
+
+    for step in range(1, num_steps + 1):
+        print(f"\n=== Pruning Iteration [{step}/{num_steps}] ===")
+        raw_model, finetuned_model, step_info = prune_and_finetune_step(
+            model=model,
+            step_pruning_ratio=step_pruning_ratio,
+            epochs=epochs_per_step,
+            dataset_dir=dataset_dir,
+            train_variant=train_variant,
+            test_size=test_size,
+            test_variant=test_variant,
+            batch_size=batch_size,
+            grad_accum_steps=grad_accum_steps,
+            lr=lr,
+            freeze_bn=freeze_bn,
+            num_workers=num_workers,
+            seed=seed,
+        )
+
+        params = step_info["params"]
+        macs = step_info["macs"]
+        params_reduction = 1.0 - (params / base_params)
+        macs_reduction = 1.0 - (macs / base_macs)
+
+        raw_filename = f"step_{step:02d}_raw.pth"
+        raw_path = out_dir / raw_filename
+        torch.save(raw_model, raw_path)
+        print(f"Saved raw model to: {raw_path}")
+
+        models_manifest.append({
+            "id": f"step_{step:02d}_raw",
+            "step": step,
+            "variant": "raw",
+            "file": raw_filename,
+            "step_pruning_ratio": step_pruning_ratio,
+            "params": params,
+            "macs": macs,
+            "params_reduction": round(params_reduction, 4),
+            "macs_reduction": round(macs_reduction, 4),
+            "best_val_top1": None,
+            "best_epoch": None,
+        })
+
+        if finetuned_model is not None:
+            ft_filename = f"step_{step:02d}_ft.pth"
+            ft_path = out_dir / ft_filename
+            torch.save(finetuned_model, ft_path)
+            print(f"Saved fine-tuned model to: {ft_path}")
+
+            ft_summary = step_info["finetune_summary"] or {}
+            models_manifest.append({
+                "id": f"step_{step:02d}_ft",
+                "step": step,
+                "variant": "finetuned",
+                "file": ft_filename,
+                "step_pruning_ratio": step_pruning_ratio,
+                "params": params,
+                "macs": macs,
+                "params_reduction": round(params_reduction, 4),
+                "macs_reduction": round(macs_reduction, 4),
+                "best_val_top1": ft_summary.get("best_val_top1"),
+                "best_epoch": ft_summary.get("best_epoch"),
+            })
+            model = finetuned_model
+        else:
+            model = raw_model
+
+    manifest_data = {
+        "base_model": {
+            "name": "efficientnet_b7",
+            "params": int(base_params),
+            "macs": int(base_macs),
+        },
+        "config": {
+            "step_pruning_ratio": step_pruning_ratio,
+            "num_steps": num_steps,
+            "epochs_per_step": epochs_per_step,
+            "train_variant": train_variant,
+            "test_size": test_size,
+            "test_variant": test_variant,
+            "seed": seed,
+        },
+        "models": models_manifest,
+    }
+    manifest_path.write_text(
+        json.dumps(manifest_data, indent=2),
+        encoding="utf-8",
+    )
+
+    print(f"\nPruning finished. Manifest saved to: {manifest_path}")
+    return manifest_path
