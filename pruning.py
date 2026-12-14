@@ -1,6 +1,7 @@
 import copy
 import json
 from pathlib import Path
+import argparse
 
 import torch
 import torch.nn as nn
@@ -207,3 +208,110 @@ def prune_model(
 
     print(f"\nPruning finished. Manifest saved to: {manifest_path}")
     return manifest_path
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Iteratively prune EfficientNet-B7 with optional fine-tuning and manifest tracking."
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("pruned_models"),
+        help="Directory to save pruned checkpoints and manifest.json (default: pruned_models).",
+    )
+    parser.add_argument(
+        "--step-pruning-ratio",
+        type=float,
+        default=0.1,
+        help="Multiplicative channel pruning ratio per step (default: 0.1).",
+    )
+    parser.add_argument(
+        "--num-steps",
+        type=int,
+        default=5,
+        help="Number of iterative pruning steps (default: 5).",
+    )
+    parser.add_argument(
+        "--epochs-per-step",
+        type=int,
+        default=0,
+        help="Fine-tuning epochs after each step; 0 disables fine-tuning (default: 0).",
+    )
+    parser.add_argument(
+        "--dataset-dir",
+        type=Path,
+        default=Path("data/imagenetv2"),
+        help="Directory containing ImageNetV2 dataset (default: data/imagenetv2).",
+    )
+    parser.add_argument(
+        "--train-variant",
+        choices=["matched-frequency", "threshold-0.7", "top-images", "mixed"],
+        default="mixed",
+        help="ImageNetV2 variant used for training (default: mixed).",
+    )
+    parser.add_argument(
+        "--test-size",
+        choices=["single", "small", "medium", "full", "custom"],
+        default="small",
+        help="Test set preset size excluded from training (default: small).",
+    )
+    parser.add_argument(
+        "--test-variant",
+        choices=["matched-frequency", "threshold-0.7", "top-images", "mixed"],
+        default="mixed",
+        help="Test set variant excluded from training (default: mixed).",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=4,
+        help="Physical batch size per forward pass (default: 4).",
+    )
+    parser.add_argument(
+        "--grad-accum-steps",
+        type=int,
+        default=4,
+        help="Gradient accumulation steps (default: 4).",
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=1e-4,
+        help="Initial learning rate for AdamW (default: 1e-4).",
+    )
+    parser.add_argument(
+        "--freeze-bn",
+        action="store_true",
+        help="Freeze BatchNorm2d running stats during fine-tuning.",
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=8,
+        help="Number of DataLoader worker processes (default: 8).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed for reproducibility (default: 42).",
+    )
+
+    args = parser.parse_args()
+    prune_model(
+        output_dir=args.output_dir,
+        step_pruning_ratio=args.step_pruning_ratio,
+        num_steps=args.num_steps,
+        epochs_per_step=args.epochs_per_step,
+        dataset_dir=args.dataset_dir,
+        train_variant=args.train_variant,
+        test_size=args.test_size,
+        test_variant=args.test_variant,
+        batch_size=args.batch_size,
+        grad_accum_steps=args.grad_accum_steps,
+        lr=args.lr,
+        freeze_bn=args.freeze_bn,
+        num_workers=args.num_workers,
+        seed=args.seed,
+    )
