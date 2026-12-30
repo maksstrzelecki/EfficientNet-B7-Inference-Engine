@@ -1,5 +1,7 @@
-.venv
+﻿.venv
 __pycache__
-data
 *.pth
 pruned_models
+*.onnx
+*.onnx.data
+data/

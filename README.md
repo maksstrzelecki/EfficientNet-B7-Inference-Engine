@@ -85,6 +85,23 @@ This local copy is an export; the current implementation loads pretrained weight
 through TorchVision rather than reading this file. A failed export is logged and
 does not prevent the model from loading.
 
+### Distillation checkpoints
+
+The comparison reports use three trained EfficientNet-B0 checkpoints. Download
+the files from [the distillation weights release](https://github.com/maksstrzelecki/EfficientNet-B7-Inference-Engine/releases/tag/distillation-weights-v1)
+and save them at the following paths relative to the repository root.
+
+| Download | Local path | Experiment |
+| --- | --- | --- |
+| `baseline_b0_imagenetv2_1000c.pth` | `baseline_b0_imagenetv2_1000c.pth` | ImageNetV2, 1,000 classes, trained without distillation |
+| `student_b0_imagenetv2_1000c.pth` | `student_b0_imagenetv2_1000c.pth` | ImageNetV2, 1,000 classes, distilled from B7 |
+| `student_b0.pth` | `distillation/student_b0.pth` | Imagenette, trained by distillation on 10 classes |
+
+The FastAPI server uses the TorchVision B7 weights described above. See the
+[ImageNetV2 report](distillation/RESULTS_IMAGENETV2.md) and the
+[Imagenette comparison](distillation/RESULTS_10_VS_1000_CLASSES.md) for the
+experiment setup and results.
+
 ## API
 
 ### Health check
@@ -218,12 +235,12 @@ Run with: `python benchmark_quantization.py --device cuda --test-size custom --n
 
 | Variant (Module) | Size | Compression | Inference (avg) | Speedup | Top-1 Acc | 
 | ----- | ----- | ----- | ----- | ----- | ----- | 
-| 0\. Baseline (FP32) |  |  |  |  |  | 
-| 1\. Half-Precision (FP16) |  |  |  |  |  | 
-| 2\. Half-Precision (FP16-ONNX) |  |  |  |  |  | 
-| 3\. Weight-Only (INT8) |  |  |  |  |  | 
-| 4\. Dynamic (INT8) |  |  |  |  |  | 
-| 5\. Static ONNX |  |  |  |  |  | 
+| 0\. Baseline (FP32) | 254.71 MB | 1.00x | 43.87 ms | 1.00x | 82.3% | 
+| 1\. Half-Precision (FP16) | 127.57 MB | 2.00x | 46.64 ms | 0.94x | 82.2% | 
+| 2\. Half-Precision (FP16-ONNX) | - | - | - | - | - | 
+| 3\. Weight-Only (INT8) | 66.52 MB | 3.83x | 60.78 ms | 0.72x | 82.3% | 
+| 4\. Dynamic (INT8) | 247.40 MB | 1.03x | 45.03 ms | 0.97x | 82.4% | 
+| 5\. Static ONNX | - | - | - | - | - | 
 
 ### MPS (Apple Silicon)
 
@@ -237,6 +254,20 @@ Run with: `python benchmark_quantization.py --device mps --test-size custom --nu
 | 3. Weight-Only (INT8) | 66.50 MB | 3.83x | 267.43 ms | 0.91x | 82.3% |
 | 4. Dynamic (INT8) | 247.38 MB | 1.03x | 244.42 ms | 1.00x | 82.4% |
 | 5. Static ONNX | 64.54 MB | 3.95x | 7748.34 ms | 0.03x | 78.4% |
+
+### Conclusions from quantization tests
+
+- **Accuracy is preserved** by FP16/BF16, Weight-Only INT8 and Dynamic INT8 (differences of ±0.2 pp are just ±2 images out of 1000). Only **Static ONNX loses ~4 pp**, because weights are quantized per tensor (`per_channel=False`) with MinMax calibration. EfficientNet's depthwise convolutions are very sensitive to that.
+- **Half-Precision is the only technique that gives a speedup without trade-offs**: 1.36x on CPU and 1.28x on MPS. On CPU it actually runs in **BF16**, so the gain depends on hardware BF16 support. On CUDA (0.94x) there is no gain: with batch size 1 the GPU is limited by kernel launch overhead, and the FP32 baseline already uses TF32 Tensor Cores.
+- **FP16-ONNX gets its CPU speedup (1.75x) from ONNX Runtime itself** (operator fusion, faster kernels, lower per-op overhead), not from FP16. The CPU execution provider mostly computes in FP32. On MPS it is slower (0.58x) because the session runs on the CPU (CoreML is not in its provider list).
+- **Weight-Only INT8 reduces size by 3.8x but is slower everywhere** (0.72–0.95x). Weights are dequantized to float on every forward pass and the convolution still runs in FP32.
+- **Dynamic INT8 has no effect** (1.00x, 1.03x compression). It quantizes only `Linear` layers, and EfficientNet-B7 has a single one (the classifier).
+- **Static ONNX gives the best compression (3.95x) but only 1.19x on CPU**, which is slower than plain ONNX Runtime. Causes: U8U8 kernels, the QOperator format, and many INT8↔FP32 conversions around SiLU/Sigmoid/Mul. On MPS (0.03x), CoreML does not support the quantized operators, so the graph is split into hundreds of CoreML/CPU fragments.
+- **The ONNX variants were skipped on CUDA** (0.02–0.10x). The most likely cause is that ONNX Runtime ran on the CPU: `onnxruntime` and `onnxruntime-gpu` are both installed and conflict with each other. In addition, the CUDA provider does not support QOperator INT8 ops.
+
+**Recommendation:** use FP16 on MPS and BF16/FP16-ONNX on CPU. On CUDA, keep FP32 for now. Static INT8 needs to be reworked (QDQ format, `QInt8` per-channel weights, TensorRT on CUDA) before it is useful.
+
+See [docs/quantization-benchmark-analysis.md](docs/quantization-benchmark-analysis.md) for the detailed analysis.
 
 
 ## Python usage
