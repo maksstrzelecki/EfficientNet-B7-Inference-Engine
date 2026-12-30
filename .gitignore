@@ -1,6 +1,7 @@
 ﻿.venv
 __pycache__
 *.pth
+pruned_models
 *.onnx
 *.onnx.data
 data/
