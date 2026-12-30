@@ -1,3 +1,11 @@
+"""Benchmarking of baseline and pruned EfficientNet-B7 models.
+
+Measures Top-1/Top-5 accuracy, single-image latency, batched throughput, peak
+VRAM usage, and checkpoint file size for the pretrained EfficientNet-B7
+baseline and for every pruned model listed in a pruning manifest. Results are
+printed as a console comparison table (including deltas relative to the
+baseline) and saved to a JSON file.
+"""
 import argparse
 import gc
 import json
@@ -26,6 +34,32 @@ def build_test_loader(
     num_workers: int = 8,
     device: torch.device = torch.device("cpu"),
 ) -> tuple[DataLoader, int]:
+    """Build a DataLoader over a sampled ImageNetV2 test set.
+
+    Samples images via `imagenetv2.get_samples()` using the official
+    EfficientNet-B7 validation transform and wraps them in an
+    `ImageNetV2Dataset`.
+
+    Args:
+        dataset_dir: Root directory containing the downloaded images and manifest.json.
+        test_size: Preset size of the test set ('single', 'small', 'medium',
+            'full', or 'custom').
+        test_variant: Dataset variant to sample from ('mixed' samples across all
+            downloaded variants).
+        test_num_classes: Number of classes to sample (only used when test_size='custom').
+        test_samples_per_class: Images per class (only used when test_size='custom').
+        seed: Random seed for reproducible sampling.
+        batch_size: Batch size for the DataLoader.
+        num_workers: Number of DataLoader worker processes.
+        device: Target device; enables pin_memory on CUDA.
+
+    Returns:
+        A tuple of (loader, num_samples) where loader yields (inputs, targets)
+        batches and num_samples is the total number of test images.
+
+    Raises:
+        ValueError: If the sampled test set is empty.
+    """
     samples = get_samples(
         size=test_size,
         variant=test_variant,
@@ -58,7 +92,23 @@ def evaluate_accuracy(
     device: torch.device,
     use_amp: bool = False,
 ) -> tuple[float, float]:
-    """Evaluate Top-1 and Top-5 accuracy (%) of the model on the test loader."""
+    """Evaluate Top-1 and Top-5 accuracy (%) of the model on the test loader.
+
+    Runs the model in eval mode under `torch.inference_mode()`, optionally using
+    mixed precision (bfloat16 on CUDA, float16 on MPS). Top-5 predictions are
+    derived from the top-5 logits of each batch.
+
+    Args:
+        model: The model to evaluate.
+        test_loader: DataLoader yielding (inputs, targets) test batches.
+        device: Device to run inference on.
+        use_amp: Whether to enable mixed-precision autocast (only effective on
+            CUDA or MPS devices).
+
+    Returns:
+        A tuple of (top1_accuracy, top5_accuracy) in percent. Returns (0.0, 0.0)
+        if the loader is empty.
+    """
     model.eval()
 
     amp_enabled = use_amp and device.type in {"cuda", "mps"}
@@ -99,6 +149,38 @@ def measure_inference_performance(
     throughput_warmup: int = 20,
     throughput_iters: int = 50,
 ) -> dict:
+    """Measure single-image latency and batched throughput of the model.
+
+    Runs two measurement phases on random 600x600 inputs, both optionally under
+    mixed precision:
+
+    - Latency: after `latency_warmup` warmup iterations, `latency_iters`
+      individual batch-size-1 forward passes are timed with device
+      synchronization around each iteration; the mean and population standard
+      deviation of per-iteration times are reported.
+    - Throughput: after `throughput_warmup` warmup iterations,
+      `throughput_iters` forward passes with `throughput_batch_size` images are
+      timed as a block and converted to images per second.
+
+    Peak CUDA VRAM is recorded separately for each phase (0.0 on non-CUDA
+    devices).
+
+    Args:
+        model: The model to benchmark.
+        device: Device to run measurements on.
+        throughput_batch_size: Batch size used for the throughput phase.
+        use_amp: Whether to enable mixed-precision autocast (only effective on
+            CUDA or MPS devices).
+        latency_warmup: Number of warmup iterations before latency measurement.
+        latency_iters: Number of measured latency iterations.
+        throughput_warmup: Number of warmup iterations before throughput measurement.
+        throughput_iters: Number of measured throughput iterations.
+
+    Returns:
+        A dict with keys 'latency_mean_ms', 'latency_std_ms',
+        'latency_peak_vram_mb', 'throughput_img_per_sec', and
+        'throughput_peak_vram_mb'.
+    """
     model.eval()
 
     amp_enabled = use_amp and device.type in {"cuda", "mps"}
@@ -175,6 +257,30 @@ def benchmark_single_model(
     throughput_warmup: int = 20,
     throughput_iters: int = 50,
 ) -> dict:
+    """Collect all metrics for a single model.
+
+    Counts the model's parameters and MACs, reads the checkpoint file size (if
+    a path is given), evaluates Top-1/Top-5 accuracy on the test loader, and
+    measures latency/throughput performance.
+
+    Args:
+        model: The model to benchmark.
+        model_path: Path to the checkpoint file on disk, or None to skip the
+            file size measurement.
+        test_loader: DataLoader yielding (inputs, targets) test batches.
+        device: Device to run all measurements on.
+        throughput_batch_size: Batch size used for the throughput phase.
+        use_amp: Whether to enable mixed-precision autocast.
+        latency_warmup: Number of warmup iterations before latency measurement.
+        latency_iters: Number of measured latency iterations.
+        throughput_warmup: Number of warmup iterations before throughput measurement.
+        throughput_iters: Number of measured throughput iterations.
+
+    Returns:
+        A dict with keys 'params', 'macs', 'file_size_mb' (None if no path was
+        given or the file does not exist), 'top1_accuracy', 'top5_accuracy',
+        plus all keys produced by `measure_inference_performance()`.
+    """
     example_inputs = torch.randn(1, 3, 600, 600, device=device)
     macs, params = tp.utils.count_ops_and_params(model, example_inputs)
 
@@ -207,6 +313,16 @@ def benchmark_single_model(
 
 
 def _release_model(model, device: torch.device) -> None:
+    """Free a benchmarked model and reclaim device memory.
+
+    Deletes the model reference, forces garbage collection, and (on CUDA)
+    empties the caching allocator and resets peak memory statistics so the next
+    model is measured from a clean state.
+
+    Args:
+        model: The model to release.
+        device: The device the model was loaded on.
+    """
     del model
     gc.collect()
     if device.type == "cuda":
@@ -232,6 +348,43 @@ def run_benchmark(
     throughput_iters: int = 50,
     output_json: str | Path = "pruned_models/benchmark_results.json",
 ) -> Path:
+    """Benchmark the baseline EfficientNet-B7 and all pruned models from a manifest.
+
+    Loads the pruning manifest, builds a shared ImageNetV2 test loader, and
+    benchmarks the pretrained baseline followed by every model listed in the
+    manifest (loaded from disk one at a time and released after measurement).
+    For each non-baseline model, deltas relative to the baseline are computed
+    (Top-1/Top-5 accuracy differences in percentage points, parameter/MAC
+    reductions, and latency/throughput speedups). A formatted comparison table
+    is printed to the console and the full results are written to a JSON file
+    describing the device, test set, measurement configuration, and per-model
+    metrics.
+
+    Args:
+        manifest_path: Path to the pruning manifest.json listing models to benchmark.
+        dataset_dir: Root directory containing the downloaded images and manifest.json.
+        test_size: Preset size of the test set ('single', 'small', 'medium',
+            'full', or 'custom').
+        test_variant: Dataset variant to sample from ('mixed' by default).
+        test_num_classes: Number of classes to sample (only used when test_size='custom').
+        test_samples_per_class: Images per class (only used when test_size='custom').
+        seed: Random seed for reproducible test sampling.
+        eval_batch_size: Batch size for accuracy evaluation.
+        throughput_batch_size: Batch size for throughput measurement.
+        use_amp: Whether to enable mixed-precision autocast for all measurements.
+        num_workers: Number of DataLoader worker processes.
+        latency_warmup: Number of warmup iterations before latency measurement.
+        latency_iters: Number of measured latency iterations.
+        throughput_warmup: Number of warmup iterations before throughput measurement.
+        throughput_iters: Number of measured throughput iterations.
+        output_json: Path where the JSON results file is written.
+
+    Returns:
+        Path to the written JSON results file.
+
+    Raises:
+        ValueError: If the manifest lists no models to benchmark.
+    """
     device = get_inference_device()
     print(f"Benchmark device: {device} | AMP: {use_amp}")
 

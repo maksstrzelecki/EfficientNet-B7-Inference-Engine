@@ -1,3 +1,11 @@
+"""Iterative magnitude pruning of EfficientNet-B7 with optional fine-tuning.
+
+Implements an iterative pruning pipeline built on `torch-pruning`: each step
+prunes a fixed fraction of channels by magnitude, optionally fine-tunes the
+resulting model on ImageNetV2 to recover accuracy, and records every produced
+checkpoint (raw and fine-tuned) together with its complexity metrics in a
+`manifest.json` file for later benchmarking.
+"""
 import copy
 import json
 from pathlib import Path
@@ -26,6 +34,38 @@ def prune_and_finetune_step(
     num_workers: int = 8,
     seed: int = 42,
 ) -> tuple[nn.Module, nn.Module | None, dict]:
+    """Perform a single magnitude-pruning step with optional fine-tuning.
+
+    Counts the model's MACs and parameters before pruning, applies one
+    `MagnitudePruner` step that removes `step_pruning_ratio` of channels
+    (rounded to multiples of 8, ignoring the classifier layer), and counts the
+    complexity again. If `epochs` is greater than zero, the pruned model is
+    fine-tuned via `finetune.finetune_model()` to recover accuracy.
+
+    Args:
+        model: The model to prune (modified in place).
+        step_pruning_ratio: Multiplicative channel pruning ratio for this step
+            (e.g. 0.15 removes 15% of channels per step).
+        epochs: Number of fine-tuning epochs after pruning; 0 skips fine-tuning.
+        dataset_dir: Root directory containing the ImageNetV2 dataset.
+        train_variant: ImageNetV2 variant used for fine-tuning.
+        test_size: Preset size of the held-out validation set excluded from training.
+        test_variant: Variant of the held-out validation set.
+        batch_size: Physical batch size for fine-tuning.
+        grad_accum_steps: Gradient accumulation steps for fine-tuning.
+        lr: Initial learning rate for fine-tuning.
+        freeze_bn: Whether to freeze BatchNorm running statistics during fine-tuning.
+        num_workers: Number of DataLoader worker processes for fine-tuning.
+        seed: Random seed for reproducible fine-tuning.
+
+    Returns:
+        A tuple of (raw_model, finetuned_model, step_info) where:
+        - raw_model is a CPU copy of the model right after pruning (before
+          fine-tuning),
+        - finetuned_model is the fine-tuned model, or None if epochs == 0,
+        - step_info is a dict with 'step_pruning_ratio', 'params', 'macs', and
+          'finetune_summary' (the fine-tuning summary or None).
+    """
     device = next(model.parameters()).device
     model.eval()
 
@@ -101,6 +141,38 @@ def prune_model(
     num_workers: int = 8,
     seed: int = 42,
 ) -> Path:
+    """Run the full iterative pruning pipeline and save checkpoints plus a manifest.
+
+    Loads a pretrained EfficientNet-B7, records its baseline complexity, and
+    then repeats `num_steps` iterations of prune-then-optionally-fine-tune.
+    After each step, the raw pruned model is always saved to disk; if
+    fine-tuning was performed, the fine-tuned model is saved as well and becomes
+    the input for the next step (otherwise the raw model continues the chain).
+    `manifest.json` is rewritten after every step so it always reflects the
+    latest state, listing the baseline complexity, the run configuration, and
+    one entry per saved model with its parameter/MAC counts and reductions
+    relative to the baseline.
+
+    Args:
+        output_dir: Directory where pruned checkpoints and manifest.json are saved.
+        step_pruning_ratio: Multiplicative channel pruning ratio per step.
+        num_steps: Number of iterative pruning steps.
+        epochs_per_step: Fine-tuning epochs after each pruning step; 0 disables
+            fine-tuning entirely.
+        dataset_dir: Root directory containing the ImageNetV2 dataset.
+        train_variant: ImageNetV2 variant used for fine-tuning.
+        test_size: Preset size of the held-out validation set excluded from training.
+        test_variant: Variant of the held-out validation set.
+        batch_size: Physical batch size for fine-tuning.
+        grad_accum_steps: Gradient accumulation steps for fine-tuning.
+        lr: Initial learning rate for fine-tuning.
+        freeze_bn: Whether to freeze BatchNorm running statistics during fine-tuning.
+        num_workers: Number of DataLoader worker processes for fine-tuning.
+        seed: Random seed for reproducibility.
+
+    Returns:
+        Path to the written manifest.json file.
+    """
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = out_dir / "manifest.json"
